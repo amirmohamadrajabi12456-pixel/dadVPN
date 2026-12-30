@@ -1,5 +1,15 @@
 name: Build dadVPN APK
-on: [push, workflow_dispatch]
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/android.yml"
+      - "dadVPN-1.26.4-lightning-after-text-revised.zip"
+  workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   build:
@@ -10,62 +20,61 @@ jobs:
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: 17
+          java-version: "17"
 
       - uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: '8.7'
+          gradle-version: "8.7"
 
-      - name: Unzip and build
+      - name: Extract exact 1.26.4 project
+        shell: bash
         run: |
-          set -e
-          ZIP="dadVPN-1.26.4-first-connection-hint.zip"
-          if [ ! -f "$ZIP" ]; then
-            echo "Source ZIP not found: $ZIP"
-            exit 1
-          fi
+          set -euo pipefail
+          ZIP="dadVPN-1.26.4-lightning-after-text-revised.zip"
+          PROJECT="dadVPN-1.26.4/dadvpn_work"
+          test -f "$ZIP" || { echo "Source ZIP not found: $ZIP"; exit 1; }
+          unzip -oq "$ZIP" -d extracted
+          test -f "extracted/$PROJECT/settings.gradle" || test -f "extracted/$PROJECT/settings.gradle.kts"
+          echo "PROJECT_DIR=extracted/$PROJECT" >> "$GITHUB_ENV"
 
-          mkdir -p source
-          unzip -oq "$ZIP" -d source
+      - name: Verify upgrade compatibility and notice
+        shell: bash
+        run: |
+          set -euo pipefail
+          G="$PROJECT_DIR/app/build.gradle"
+          M="$PROJECT_DIR/app/src/main/java/com/dadvpn/app/MainActivity.java"
+          test -f "$PROJECT_DIR/app/dadvpn.jks"
+          grep -Fq "applicationId 'com.dadvpn.app'" "$G"
+          grep -Fq "versionCode 39" "$G"
+          grep -Fq "versionName '1.26.4'" "$G"
+          grep -Fq "storeFile file('dadvpn.jks')" "$G"
+          grep -Fq "اولین اتصال برنامه ممکن است تا ۵ دقیقه طول بکشد" "$M"
+          grep -Fq "۲۰ دقیقه روشن بماند" "$M"
 
-          PROJECT="source/dadVPN-1.26.4/dadvpn_work"
-          GRADLE_FILE="$PROJECT/app/build.gradle"
-          if [ ! -f "$PROJECT/settings.gradle" ] && [ ! -f "$PROJECT/settings.gradle.kts" ]; then
-            echo "dadVPN 1.26.4 project not found at $PROJECT"
-            find source -name 'settings.gradle*' -type f
-            exit 1
-          fi
-
-          grep -Fq "versionName '1.26.4'" "$GRADLE_FILE"
-          grep -Fq "اتصال اول تا ۵ دقیقه" "$PROJECT/app/src/main/java/com/dadvpn/app/MainActivity.java"
-          grep -Fq "shouldShowFirstConnectionHint" "$PROJECT/app/src/main/java/com/dadvpn/app/MainActivity.java"
-          grep -Fq "first_connection_hint_version" "$PROJECT/app/src/main/java/com/dadvpn/app/Store.java"
-
-          # Always give each CI build a higher installable versionCode.
-          python3 - <<'PY'
-          import os, re
-          from pathlib import Path
-          p = Path("source/dadVPN-1.26.4/dadvpn_work/app/build.gradle")
-          s = p.read_text(encoding="utf-8")
-          run_number = int(os.environ["GITHUB_RUN_NUMBER"])
-          version_code = 100000 + run_number
-          updated, count = re.subn(r"versionCode\s+\d+", f"versionCode {version_code}", s, count=1)
-          if count != 1:
-              raise SystemExit("Could not update versionCode safely.")
-          p.write_text(updated, encoding="utf-8")
-          print(f"Building versionName 1.26.4 with versionCode {version_code}")
-          PY
-
-          cd "$PROJECT"
-          if [ -f gradlew ]; then
-            chmod +x gradlew
-            bash gradlew --no-daemon assembleDebug
+      - name: Build APK
+        working-directory: ${{ env.PROJECT_DIR }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -f ./gradlew ]; then
+            chmod +x ./gradlew
+            ./gradlew --no-daemon assembleDebug
           else
             gradle --no-daemon assembleDebug
           fi
 
+      - name: Stage APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          APK="$(find "$PROJECT_DIR/app/build/outputs/apk/debug" -type f -name '*.apk' -print -quit)"
+          test -n "$APK" || { echo "APK not found"; exit 1; }
+          mkdir -p release
+          cp "$APK" release/dadVPN-1.26.4-debug.apk
+
       - uses: actions/upload-artifact@v4
         with:
-          name: dadVPN-apk
-          path: source/dadVPN-1.26.4/dadvpn_work/app/build/outputs/apk/debug/*.apk
+          name: dadVPN-1.26.4-apk
+          path: release/dadVPN-1.26.4-debug.apk
           if-no-files-found: error
+          retention-days: 14
