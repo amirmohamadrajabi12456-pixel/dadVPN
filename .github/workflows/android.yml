@@ -1,25 +1,71 @@
 name: Build dadVPN APK
 on: [push, workflow_dispatch]
+
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: 17
+
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.7'
+
       - name: Unzip and build
         run: |
-          for f in *.zip; do [ -f "$f" ] && unzip -o "$f"; done
-          S=$(find . -name 'settings.gradle*' | head -n 1)
-          if [ -z "$S" ]; then echo "No Android project found"; find . -type f; exit 1; fi
-          cd "$(dirname "$S")"
-          if [ -f gradlew ]; then bash gradlew assembleDebug; else gradle assembleDebug; fi
+          set -e
+          ZIP="dadVPN-1.26.4-first-connection-hint.zip"
+          if [ ! -f "$ZIP" ]; then
+            echo "Source ZIP not found: $ZIP"
+            exit 1
+          fi
+
+          mkdir -p source
+          unzip -oq "$ZIP" -d source
+
+          PROJECT="source/dadVPN-1.26.4/dadvpn_work"
+          GRADLE_FILE="$PROJECT/app/build.gradle"
+          if [ ! -f "$PROJECT/settings.gradle" ] && [ ! -f "$PROJECT/settings.gradle.kts" ]; then
+            echo "dadVPN 1.26.4 project not found at $PROJECT"
+            find source -name 'settings.gradle*' -type f
+            exit 1
+          fi
+
+          grep -Fq "versionName '1.26.4'" "$GRADLE_FILE"
+          grep -Fq "اتصال اول تا ۵ دقیقه" "$PROJECT/app/src/main/java/com/dadvpn/app/MainActivity.java"
+          grep -Fq "shouldShowFirstConnectionHint" "$PROJECT/app/src/main/java/com/dadvpn/app/MainActivity.java"
+          grep -Fq "first_connection_hint_version" "$PROJECT/app/src/main/java/com/dadvpn/app/Store.java"
+
+          # Always give each CI build a higher installable versionCode.
+          python3 - <<'PY'
+          import os, re
+          from pathlib import Path
+          p = Path("source/dadVPN-1.26.4/dadvpn_work/app/build.gradle")
+          s = p.read_text(encoding="utf-8")
+          run_number = int(os.environ["GITHUB_RUN_NUMBER"])
+          version_code = 100000 + run_number
+          updated, count = re.subn(r"versionCode\s+\d+", f"versionCode {version_code}", s, count=1)
+          if count != 1:
+              raise SystemExit("Could not update versionCode safely.")
+          p.write_text(updated, encoding="utf-8")
+          print(f"Building versionName 1.26.4 with versionCode {version_code}")
+          PY
+
+          cd "$PROJECT"
+          if [ -f gradlew ]; then
+            chmod +x gradlew
+            bash gradlew --no-daemon assembleDebug
+          else
+            gradle --no-daemon assembleDebug
+          fi
+
       - uses: actions/upload-artifact@v4
         with:
           name: dadVPN-apk
-          path: '**/*.apk'
+          path: source/dadVPN-1.26.4/dadvpn_work/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
